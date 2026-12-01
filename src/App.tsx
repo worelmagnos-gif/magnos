@@ -2,6 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FileDown, MessageSquare, Moon, Pause, Play, Plus, Sun } from 'lucide-react';
 import { BitMatrix } from './components/BitMatrix';
 import { ChatbotDrawer } from './components/ChatbotDrawer';
+import {
+  createSnapshotFromDecoded,
+  DecodeStopBalloon,
+  FrozenCodeSnapshot,
+  matchesStopRule,
+  StopMatchMode,
+  StopTermBase,
+} from './components/DecodeStopBalloon';
 import { InterpretationsPanel } from './components/InterpretationsPanel';
 import { LiveInputsBar } from './components/LiveInputsBar';
 import { LiveOscilloscope } from './components/LiveOscilloscope';
@@ -33,7 +41,16 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState<boolean>(false);
   const [dragActive, setDragActive] = useState<boolean>(false);
 
+  // Post-decode breakpoint (BIN / HEX / DEC) & Code Balloon state
+  const [stopTerm, setStopTerm] = useState<StopTermBase>('next');
+  const [stopMatchMode, setStopMatchMode] = useState<StopMatchMode>('contains');
+  const [stopValue, setStopValue] = useState<string>('18A4');
+  const [balloonText, setBalloonText] = useState<string>('');
+  const [stopArmed, setStopArmed] = useState<boolean>(false);
+  const [codeBalloon, setCodeBalloon] = useState<FrozenCodeSnapshot | null>(null);
+
   const tickRef = useRef<number>(0);
+  const armedSinceUpdatedAtRef = useRef<number>(0);
   const isCompact = pageResolution === 'compacta';
   const isFocus = pageResolution === 'foco';
 
@@ -76,6 +93,66 @@ export default function App() {
       ),
     [activeVariable.bytes, activeVariable.bitWidth, activeVariable.endianness]
   );
+
+  // Evaluate post-decode stop condition right after decoding completes
+  useEffect(() => {
+    if (!stopArmed) return;
+    if (
+      stopTerm === 'next' &&
+      activeVariable.updatedAt === armedSinceUpdatedAtRef.current
+    ) {
+      return;
+    }
+
+    if (matchesStopRule(decoded, stopTerm, stopMatchMode, stopValue, balloonText)) {
+      const reason =
+        stopTerm === 'next'
+          ? 'Próxima Decodificação'
+          : stopTerm === 'text'
+            ? 'Texto Preenchido'
+            : `Termo ${stopTerm.toUpperCase()} "${stopValue.trim()}"`;
+      setGlobalRunning(false);
+      setStopArmed(false);
+      setCodeBalloon(createSnapshotFromDecoded(activeVariable, decoded, reason));
+    }
+  }, [
+    stopArmed,
+    stopTerm,
+    stopMatchMode,
+    stopValue,
+    balloonText,
+    activeVariable,
+    decoded,
+  ]);
+
+  const handleToggleStopArm = () => {
+    if (stopArmed) {
+      setStopArmed(false);
+      return;
+    }
+    armedSinceUpdatedAtRef.current = activeVariable.updatedAt;
+    setStopArmed(true);
+    if (!globalRunning && activeVariable.streaming) {
+      setGlobalRunning(true);
+    }
+  };
+
+  const handleTriggerImmediateStop = () => {
+    setGlobalRunning(false);
+    setStopArmed(false);
+    setCodeBalloon(
+      createSnapshotFromDecoded(
+        activeVariable,
+        decoded,
+        'Parada manual (BIN / HEX / DEC)'
+      )
+    );
+  };
+
+  const handleResumeFromBalloon = () => {
+    setCodeBalloon(null);
+    setGlobalRunning(true);
+  };
 
   const updateActiveVariable = useCallback(
     (updater: (prev: BinaryVariable) => BinaryVariable) => {
@@ -510,6 +587,26 @@ export default function App() {
             decoded={decoded}
             onUpdateBytes={handleUpdateBytes}
             compact={isCompact}
+          />
+
+          <DecodeStopBalloon
+            stopTerm={stopTerm}
+            stopMatchMode={stopMatchMode}
+            stopValue={stopValue}
+            balloonText={balloonText}
+            decodedUtf8Text={decoded.utf8Text}
+            armed={stopArmed}
+            isStreamingActive={anyStreaming}
+            balloon={codeBalloon}
+            compact={isCompact}
+            onChangeStopTerm={setStopTerm}
+            onChangeStopMatchMode={setStopMatchMode}
+            onChangeStopValue={setStopValue}
+            onChangeBalloonText={setBalloonText}
+            onToggleArm={handleToggleStopArm}
+            onTriggerImmediateStop={handleTriggerImmediateStop}
+            onResumeStream={handleResumeFromBalloon}
+            onCloseBalloon={() => setCodeBalloon(null)}
           />
 
           <div className="flex-1">
