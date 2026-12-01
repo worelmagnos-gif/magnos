@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, type GenerateContentResponse } from '@google/genai';
@@ -49,14 +50,19 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-function isTransientError(err: unknown): boolean {
+function extractStatusCode(err: unknown): number {
   const msg = err instanceof Error ? err.message : String(err);
-  return (
-    msg.includes('503') ||
-    msg.includes('UNAVAILABLE') ||
-    msg.includes('429') ||
-    msg.includes('RESOURCE_EXHAUSTED')
-  );
+  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) return 429;
+  if (msg.includes('503') || msg.includes('UNAVAILABLE')) return 503;
+  if (msg.includes('403') || msg.includes('PERMISSION_DENIED')) return 403;
+  if (msg.includes('400') || msg.includes('API_KEY_INVALID')) return 400;
+  if (msg.includes('404') || msg.includes('NOT_FOUND')) return 404;
+  return 500;
+}
+
+function isTransientError(err: unknown): boolean {
+  const code = extractStatusCode(err);
+  return code === 503 || code === 429;
 }
 
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -68,7 +74,7 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
       if (attempt >= maxRetries || !isTransientError(err)) {
         throw err;
       }
-      const delayMs = 700 * Math.pow(2, attempt);
+      const delayMs = 600 * Math.pow(2, attempt);
       attempt += 1;
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
@@ -78,20 +84,17 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
 function formatGeminiError(err: unknown): string {
   const rawMsg =
     err instanceof Error ? err.message : 'Falha ao consultar o modelo Gemini.';
-  if (
-    rawMsg.includes('PERMISSION_DENIED') ||
-    rawMsg.includes('API_KEY_INVALID') ||
-    rawMsg.includes('403')
-  ) {
+  const code = extractStatusCode(err);
+  if (code === 403 || code === 400) {
     return 'Erro de autenticação com a API Gemini. Verifique a chave configurada em Settings > Secrets.';
   }
-  if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
-    return 'Limite temporário de requisições (429) atingido. Aguarde alguns instantes e tente novamente.';
+  if (code === 429) {
+    return 'Limite de requisições atingido (429). Aguarde alguns instantes ou selecione uma chave com faturamento habilitado em Settings > Secrets.';
   }
-  if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')) {
+  if (code === 503) {
     return 'O serviço Gemini está temporariamente sobrecarregado (503). Tente novamente em alguns segundos.';
   }
-  if (rawMsg.includes('NOT_FOUND') || rawMsg.includes('404')) {
+  if (code === 404) {
     return 'Modelo solicitado não encontrado. Verifique a configuração do modelo.';
   }
   return rawMsg;
@@ -100,7 +103,7 @@ function formatGeminiError(err: unknown): string {
 function buildSystemInstruction(context?: BinaryContextSnapshot): string {
   const base = [
     'Você é o assistente técnico do BitScope, especialista em representação binária, arquitetura de computadores, operações bit a bit, IEEE-754, endianness, protocolos e depuração de registradores.',
-    'Você está conectado à Pesquisa Google (googleSearch) e leitura de URLs na Web (urlContext) para consultar documentações técnicas, datasheets, RFCs, padrões e informações em tempo real.',
+    'Quando a Pesquisa Google (googleSearch) estiver ativa, utilize fontes atualizadas da web para documentações técnicas, datasheets, RFCs e padrões.',
     'Responda sempre em português do Brasil de forma direta, precisa e concisa.',
     'Quando explicar bits, use notação clara (ex: 0x..., 0b..., b0 como LSB) e forneça passos práticos quando o usuário pedir máscaras ou conversões.',
   ];
@@ -127,9 +130,17 @@ function buildSystemInstruction(context?: BinaryContextSnapshot): string {
   return base.filter(Boolean).join('\n');
 }
 
+function containsUrl(text: string): boolean {
+  return /https?:\/\/\S+/i.test(text);
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, timestamp: Date.now() });
+  });
 
   app.get('/api/search-status', (_req, res) => {
     res.json({
@@ -155,40 +166,56 @@ async function startServer() {
       return;
     }
 
-    try {
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: query,
-          config: {
-            systemInstruction: buildSystemInstruction(body.context),
-            tools: [{ googleSearch: {} }],
-          },
-        })
-      );
+    const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    let lastErr: unknown = null;
 
-      const meta = response.candidates?.[0]?.groundingMetadata;
-      const sourceMap = new Map<string, { title: string; uri: string }>();
-      if (meta?.groundingChunks) {
-        for (const gc of meta.groundingChunks) {
-          const uri = gc.web?.uri;
-          if (uri && !sourceMap.has(uri)) {
-            sourceMap.set(uri, {
-              uri,
-              title: gc.web?.title || uri,
-            });
+    for (const model of modelsToTry) {
+      try {
+        const response = await withRetry(
+          () =>
+            ai.models.generateContent({
+              model,
+              contents: query,
+              config: {
+                systemInstruction: buildSystemInstruction(body.context),
+                tools: [{ googleSearch: {} }],
+              },
+            }),
+          1
+        );
+
+        const meta = response.candidates?.[0]?.groundingMetadata;
+        const sourceMap = new Map<string, { title: string; uri: string }>();
+        if (meta?.groundingChunks) {
+          for (const gc of meta.groundingChunks) {
+            const uri = gc.web?.uri;
+            if (uri && !sourceMap.has(uri)) {
+              sourceMap.set(uri, {
+                uri,
+                title: gc.web?.title || uri,
+              });
+            }
           }
         }
-      }
 
-      res.json({
-        answer: response.text ?? '',
-        sources: Array.from(sourceMap.values()),
-        queries: meta?.webSearchQueries ?? [],
-      });
-    } catch (err) {
-      res.status(502).json({ error: formatGeminiError(err) });
+        res.json({
+          answer: response.text ?? '',
+          sources: Array.from(sourceMap.values()),
+          queries: meta?.webSearchQueries ?? [],
+          model,
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (!isTransientError(err)) break;
+      }
     }
+
+    const status = extractStatusCode(lastErr);
+    res.status(status >= 400 && status < 600 ? status : 502).json({
+      error: formatGeminiError(lastErr),
+      code: status,
+    });
   });
 
   app.post('/api/chat', async (req, res) => {
@@ -223,30 +250,70 @@ async function startServer() {
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
 
-    try {
-      const history = messages.slice(0, -1).map((m) => ({
-        role: m.role,
-        parts: [{ text: m.text }],
-      }));
+    const history = messages.slice(0, -1).map((m) => ({
+      role: m.role,
+      parts: [{ text: m.text }],
+    }));
 
-      const stream = await withRetry(async () => {
-        const chat = ai.chats.create({
-          model: 'gemini-4-hydrogen',
-          history,
-          config: {
-            systemInstruction: buildSystemInstruction(body.context),
-            ...(useWebSearch
-              ? {
-                  tools: [{ googleSearch: {} }, { urlContext: {} }],
-                }
-              : {}),
-          },
-        });
+    const buildTools = () => {
+      if (!useWebSearch) return undefined;
+      return containsUrl(latest.text)
+        ? [{ googleSearch: {} }, { urlContext: {} }]
+        : [{ googleSearch: {} }];
+    };
 
-        return chat.sendMessageStream({
-          message: latest.text.trim(),
-        });
+    const runChatStream = async (model: string, withSearchTools: boolean) => {
+      const tools = withSearchTools ? buildTools() : undefined;
+      const chat = ai.chats.create({
+        model,
+        history,
+        config: {
+          systemInstruction: buildSystemInstruction(body.context),
+          ...(tools ? { tools } : {}),
+        },
       });
+      return chat.sendMessageStream({
+        message: latest.text.trim(),
+      });
+    };
+
+    try {
+      let stream: AsyncGenerator<GenerateContentResponse, unknown, unknown>;
+      try {
+        stream = await withRetry(
+          () => runChatStream('gemini-4-hydrogen', useWebSearch),
+          1
+        );
+      } catch (primaryErr) {
+        if (useWebSearch && isTransientError(primaryErr)) {
+          sendEvent({
+            type: 'notice',
+            text: 'Pesquisa Google atingiu limite temporário de cota (429). Respondendo diretamente com o modelo Gemini.',
+          });
+          try {
+            stream = await withRetry(
+              () => runChatStream('gemini-4-hydrogen', false),
+              1
+            );
+          } catch (secondaryErr) {
+            if (isTransientError(secondaryErr)) {
+              stream = await withRetry(
+                () => runChatStream('gemini-3.1-flash-lite', false),
+                1
+              );
+            } else {
+              throw secondaryErr;
+            }
+          }
+        } else if (isTransientError(primaryErr)) {
+          stream = await withRetry(
+            () => runChatStream('gemini-3.1-flash-lite', false),
+            1
+          );
+        } else {
+          throw primaryErr;
+        }
+      }
 
       const sourceMap = new Map<string, { title: string; uri: string }>();
       const querySet = new Set<string>();
@@ -291,10 +358,17 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: { server: httpServer },
+        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -306,7 +380,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`BitScope server running on http://0.0.0.0:${PORT}`);
   });
 }

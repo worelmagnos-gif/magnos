@@ -12,9 +12,14 @@ import { BinaryVariable, BitWidth, Endianness, StreamPattern } from './types/bin
 import {
   appendHistorySample,
   decodeAllInterpretations,
+  formatBitsMetric,
+  formatBytesMetric,
+  MAX_BUFFER_BYTES,
   resizeBytes,
   stepVariableStream,
 } from './utils/binaryCodec';
+
+type PageResolution = 'padrao' | 'compacta' | 'foco';
 
 export default function App() {
   const [variables, setVariables] = useState<BinaryVariable[]>(INITIAL_VARIABLES);
@@ -22,11 +27,14 @@ export default function App() {
   const [globalRunning, setGlobalRunning] = useState<boolean>(true);
   const [refreshHz, setRefreshHz] = useState<number>(4);
   const [isDark, setIsDark] = useState<boolean>(true);
+  const [pageResolution, setPageResolution] = useState<PageResolution>('padrao');
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [chatOpen, setChatOpen] = useState<boolean>(false);
   const [dragActive, setDragActive] = useState<boolean>(false);
 
   const tickRef = useRef<number>(0);
+  const isCompact = pageResolution === 'compacta';
+  const isFocus = pageResolution === 'foco';
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -78,7 +86,7 @@ export default function App() {
   );
 
   const handleUpdateBytes = useCallback(
-    (nextBytes: number[]) => {
+    (nextBytes: Uint8Array) => {
       updateActiveVariable((prev) =>
         appendHistorySample({
           ...prev,
@@ -147,7 +155,7 @@ export default function App() {
     setActiveId(newVar.id);
   };
 
-  const handleImportFile = (fileName: string, bytes: number[]) => {
+  const handleImportFile = (fileName: string, bytes: Uint8Array) => {
     const now = Date.now();
     const last = bytes[bytes.length - 1] ?? 0;
     const imported: BinaryVariable = {
@@ -172,9 +180,9 @@ export default function App() {
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
     try {
-      const buf = await file.slice(0, 2048).arrayBuffer();
-      const bytes = Array.from(new Uint8Array(buf));
-      handleImportFile(file.name, bytes.length > 0 ? bytes : [0]);
+      const buf = await file.slice(0, MAX_BUFFER_BYTES).arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      handleImportFile(file.name, bytes.length > 0 ? bytes : new Uint8Array([0]));
     } catch {
       // Ignore unreadable drop
     }
@@ -207,10 +215,14 @@ export default function App() {
       }}
       onDragLeave={() => setDragActive(false)}
       onDrop={handleDropFile}
-      className="min-h-screen flex flex-col bg-white dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100"
+      className="min-h-dvh lg:h-dvh lg:overflow-hidden flex flex-col bg-white dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100"
     >
       {/* Top Bar: 3-zone contract */}
-      <header className="h-14 px-6 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-8 bg-white dark:bg-[#0B0F17] shrink-0">
+      <header
+        className={`${
+          isCompact ? 'h-11 px-4' : 'h-13 px-5'
+        } border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-6 bg-white dark:bg-[#0B0F17] shrink-0`}
+      >
         <a
           href="#topo"
           className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
@@ -256,7 +268,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Nova Variável</span>
@@ -265,9 +277,13 @@ export default function App() {
       </header>
 
       {/* Workspace Control Toolbar */}
-      <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800/90 bg-slate-50/80 dark:bg-[#0F1521] flex flex-wrap items-center justify-between gap-4 shrink-0">
+      <div
+        className={`${
+          isCompact ? 'px-4 py-1.5' : 'px-5 py-2.5'
+        } border-b border-slate-200 dark:border-slate-800/90 bg-slate-50/80 dark:bg-[#0F1521] flex flex-wrap items-center justify-between gap-3 shrink-0`}
+      >
         <div className="min-w-0">
-          <h1 className="font-display text-base font-semibold text-slate-900 dark:text-white truncate">
+          <h1 className="font-display text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate">
             {activeVariable.name}
           </h1>
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
@@ -275,7 +291,7 @@ export default function App() {
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
               {activeVariable.bitWidth === 'bytes'
-                ? `${activeVariable.bytes.length} bytes (${activeVariable.bytes.length * 8} bits)`
+                ? `${activeVariable.bytes.length.toLocaleString('pt-BR')} bytes · ${formatBytesMetric(activeVariable.bytes.length)} (${formatBitsMetric(activeVariable.bytes.length * 8)})`
                 : `${activeVariable.bitWidth} bits`}
             </span>
             <span aria-hidden="true">·</span>
@@ -401,6 +417,34 @@ export default function App() {
             </select>
           </div>
 
+          {/* Page Resolution / Layout Density Switcher */}
+          <div
+            role="group"
+            aria-label="Resolução e layout da página"
+            className="inline-flex rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#141B29] p-0.5"
+          >
+            {(
+              [
+                { id: 'padrao', label: 'Padrão' },
+                { id: 'compacta', label: 'Compacta' },
+                { id: 'foco', label: 'Foco Matriz' },
+              ] as { id: PageResolution; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setPageResolution(opt.id)}
+                className={`px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                  pageResolution === opt.id
+                    ? 'bg-white dark:bg-[#1E293B] text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           {/* Chatbot Toggle */}
           <button
             type="button"
@@ -430,32 +474,37 @@ export default function App() {
       </div>
 
       {/* Single-Screen 3-Column Workbench */}
-      <main className="flex-1 flex flex-col xl:flex-row xl:h-[calc(100vh-116px)] xl:overflow-hidden">
+      <main className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
         {/* Left: Variable Watchlist & Live Channels */}
-        <WatchlistSidebar
-          variables={variables}
-          activeId={activeVariable.id}
-          onSelect={setActiveId}
-          onToggleStream={handleToggleVariableStream}
-          onDelete={handleDeleteVariable}
-          onImportFile={handleImportFile}
-        />
+        {!isFocus && (
+          <WatchlistSidebar
+            variables={variables}
+            activeId={activeVariable.id}
+            onSelect={setActiveId}
+            onToggleStream={handleToggleVariableStream}
+            onDelete={handleDeleteVariable}
+            onImportFile={handleImportFile}
+            compact={isCompact}
+          />
+        )}
 
         {/* Center: Synchronized Inputs + Bit Matrix + Live Oscilloscope */}
         <div
           id="entradas-sincronizadas"
-          className="flex-1 min-w-0 flex flex-col xl:overflow-y-auto bg-white dark:bg-[#0B0F17]"
+          className="flex-1 min-w-0 min-h-0 flex flex-col lg:overflow-y-auto bg-white dark:bg-[#0B0F17]"
         >
           <LiveInputsBar
             variable={activeVariable}
             decoded={decoded}
             onUpdateBytes={handleUpdateBytes}
+            compact={isCompact}
           />
 
           <div className="flex-1">
             <BitMatrix
               variable={activeVariable}
               onUpdateBytes={handleUpdateBytes}
+              compact={isCompact}
             />
           </div>
 
@@ -467,7 +516,13 @@ export default function App() {
         </div>
 
         {/* Right: All Decoded Data & Statistics in Real Time */}
-        <InterpretationsPanel variable={activeVariable} decoded={decoded} />
+        {!isFocus && (
+          <InterpretationsPanel
+            variable={activeVariable}
+            decoded={decoded}
+            compact={isCompact}
+          />
+        )}
       </main>
 
       {/* Drag & Drop File Overlay */}

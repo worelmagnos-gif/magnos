@@ -3,7 +3,7 @@ import { bigIntToBytes } from '../utils/binaryCodec';
 
 const now = Date.now();
 
-function buildInitialHistory(seedBytes: number[]): { ts: number; numeric: number; byte0: number }[] {
+function buildInitialHistory(seedBytes: ArrayLike<number>): { ts: number; numeric: number; byte0: number }[] {
   const lastByte = seedBytes[seedBytes.length - 1] ?? 0;
   return Array.from({ length: 18 }, (_, i) => ({
     ts: now - (18 - i) * 250,
@@ -55,7 +55,7 @@ export const INITIAL_VARIABLES: BinaryVariable[] = [
     name: 'Ponto Flutuante IEEE 754',
     category: 'Numérico',
     bitWidth: 32,
-    bytes: [0x42, 0xf6, 0xe6, 0x66], // 123.45f
+    bytes: new Uint8Array([0x42, 0xf6, 0xe6, 0x66]), // 123.45f
     endianness: 'big',
     pattern: 'manual',
     streaming: false,
@@ -72,7 +72,7 @@ export const INITIAL_VARIABLES: BinaryVariable[] = [
     name: 'Gerador LFSR 8-bit',
     category: 'Criptografia',
     bitWidth: 8,
-    bytes: [0xb4],
+    bytes: new Uint8Array([0xb4]),
     endianness: 'big',
     pattern: 'lfsr-noise',
     streaming: true,
@@ -84,7 +84,7 @@ export const INITIAL_VARIABLES: BinaryVariable[] = [
     name: 'Quadro Barramento CAN',
     category: 'Protocolo',
     bitWidth: 64,
-    bytes: [0x01, 0x4f, 0x80, 0x2c, 0x9a, 0x00, 0x3e, 0xd1],
+    bytes: new Uint8Array([0x01, 0x4f, 0x80, 0x2c, 0x9a, 0x00, 0x3e, 0xd1]),
     endianness: 'big',
     pattern: 'bit-walk',
     streaming: true,
@@ -96,7 +96,7 @@ export const INITIAL_VARIABLES: BinaryVariable[] = [
     name: 'Pixel Cor RGBA',
     category: 'Gráfico',
     bitWidth: 32,
-    bytes: [0x25, 0x63, 0xeb, 0xff],
+    bytes: new Uint8Array([0x25, 0x63, 0xeb, 0xff]),
     endianness: 'big',
     pattern: 'manual',
     streaming: false,
@@ -114,7 +114,7 @@ export const INITIAL_VARIABLES: BinaryVariable[] = [
     name: 'Relógio Tempo Real BCD',
     category: 'Sistema',
     bitWidth: 32,
-    bytes: [0x00, 0x14, 0x25, 0x00],
+    bytes: new Uint8Array([0x00, 0x14, 0x25, 0x00]),
     endianness: 'big',
     pattern: 'clock-bcd',
     streaming: true,
@@ -126,7 +126,7 @@ export const INITIAL_VARIABLES: BinaryVariable[] = [
     name: 'Buffer Texto UTF-8',
     category: 'Memória',
     bitWidth: 'bytes',
-    bytes: Array.from(new TextEncoder().encode('BitScope 2026')),
+    bytes: new TextEncoder().encode('BitScope 2026'),
     endianness: 'big',
     pattern: 'manual',
     streaming: false,

@@ -13,10 +13,13 @@ import {
 import { BinaryVariable, BitwiseOp } from '../types/binary';
 import {
   applyBitwiseOp,
-  bigIntToBytes,
   bytesToBigInt,
+  fillRandomBytes,
+  formatBitsMetric,
+  formatBytesMetric,
   getLogicalBit,
   invertBytes,
+  MAX_BUFFER_BYTES,
   parseBinaryInput,
   parseDecimalInput,
   parseHexInput,
@@ -27,21 +30,28 @@ import {
 
 interface BitMatrixProps {
   variable: BinaryVariable;
-  onUpdateBytes: (nextBytes: number[]) => void;
+  onUpdateBytes: (nextBytes: Uint8Array) => void;
+  compact?: boolean;
 }
 
 export const BitMatrix: React.FC<BitMatrixProps> = ({
   variable,
   onUpdateBytes,
+  compact = false,
 }) => {
   const [hoveredBit, setHoveredBit] = useState<number | null>(null);
   const [paintValue, setPaintValue] = useState<0 | 1 | null>(null);
   const [selectedByteIdx, setSelectedByteIdx] = useState<number>(0);
+  const [sectorIndex, setSectorIndex] = useState<number>(0);
+  const [jumpInput, setJumpInput] = useState<string>('');
 
   // Bitwise A op B live calculator
   const [op, setOp] = useState<BitwiseOp>('XOR');
   const [operandInput, setOperandInput] = useState<string>('0x00FF');
   const [operandFormat, setOperandFormat] = useState<'hex' | 'bin' | 'dec'>('hex');
+
+  const SECTOR_BYTES = 1024;
+  const BYTES_PER_ROW = 16;
 
   useEffect(() => {
     const handleMouseUp = () => setPaintValue(null);
@@ -51,12 +61,26 @@ export const BitMatrix: React.FC<BitMatrixProps> = ({
 
   useEffect(() => {
     if (selectedByteIdx >= variable.bytes.length) {
-      setSelectedByteIdx(Math.max(0, variable.bytes.length - 1));
+      const clamped = Math.max(0, variable.bytes.length - 1);
+      setSelectedByteIdx(clamped);
+      setSectorIndex(Math.floor(clamped / SECTOR_BYTES));
     }
   }, [variable.bytes.length, selectedByteIdx]);
 
+  useEffect(() => {
+    setSectorIndex(0);
+    setSelectedByteIdx(0);
+  }, [variable.id]);
+
   const totalBits = variable.bytes.length * 8;
   const isArbitraryBytes = variable.bitWidth === 'bytes';
+  const totalSectors = Math.max(1, Math.ceil(variable.bytes.length / SECTOR_BYTES));
+  const safeSectorIndex = Math.min(sectorIndex, totalSectors - 1);
+  const sectorStart = safeSectorIndex * SECTOR_BYTES;
+  const sectorEnd = Math.min(variable.bytes.length, sectorStart + SECTOR_BYTES);
+  const sectorBytes = isArbitraryBytes
+    ? variable.bytes.subarray(sectorStart, sectorEnd)
+    : variable.bytes;
 
   // Group logical bits from MSB (totalBits - 1) down to LSB (0) in chunks of 8 bits (1 byte)
   const byteGroups = useMemo(() => {
@@ -149,16 +173,17 @@ export const BitMatrix: React.FC<BitMatrixProps> = ({
   };
 
   const handleFillZero = () => {
-    onUpdateBytes(new Array(variable.bytes.length).fill(0));
+    onUpdateBytes(new Uint8Array(variable.bytes.length));
   };
 
   const handleFillOnes = () => {
-    onUpdateBytes(new Array(variable.bytes.length).fill(0xff));
+    const next = new Uint8Array(variable.bytes.length);
+    next.fill(0xff);
+    onUpdateBytes(next);
   };
 
   const handleRandom = () => {
-    const next = variable.bytes.map(() => Math.floor(Math.random() * 256));
-    onUpdateBytes(next);
+    onUpdateBytes(fillRandomBytes(variable.bytes.length));
   };
 
   const handleInvert = () => {
@@ -173,26 +198,61 @@ export const BitMatrix: React.FC<BitMatrixProps> = ({
     onUpdateBytes(shiftBytes(variable.bytes, mode, variable.endianness));
   };
 
+  const handleAppendBytes = (requestedCount: number) => {
+    const room = MAX_BUFFER_BYTES - variable.bytes.length;
+    const count = Math.min(requestedCount, room);
+    if (count <= 0) return;
+    const next = new Uint8Array(variable.bytes.length + count);
+    next.set(variable.bytes, 0);
+    onUpdateBytes(next);
+    const tailIdx = next.length - 1;
+    setSelectedByteIdx(tailIdx);
+    setSectorIndex(Math.floor(tailIdx / SECTOR_BYTES));
+  };
+
+  const handleJumpOffset = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = jumpInput.trim();
+    if (!raw) return;
+    let targetOffset = -1;
+    if (/^0x[0-9a-f]+$/i.test(raw)) {
+      targetOffset = parseInt(raw, 16);
+    } else if (/^\d+$/.test(raw)) {
+      const n = parseInt(raw, 10);
+      // If user enters sector number with 's' prefix? Plain digits treat as 1-based sector if <= totalSectors, or offset if prefixed
+      targetOffset = n;
+    } else if (/^s\d+$/i.test(raw)) {
+      const sec = Math.max(1, parseInt(raw.slice(1), 10)) - 1;
+      targetOffset = sec * SECTOR_BYTES;
+    }
+    if (Number.isFinite(targetOffset) && targetOffset >= 0) {
+      const clamped = Math.min(variable.bytes.length - 1, targetOffset);
+      setSelectedByteIdx(clamped);
+      setSectorIndex(Math.floor(clamped / SECTOR_BYTES));
+    }
+  };
+
   // Arbitrary byte-level bit toggle
   const toggleByteBit = (byteIdx: number, bitInByte: number) => {
-    const next = [...variable.bytes];
+    const next = new Uint8Array(variable.bytes);
     next[byteIdx] = (next[byteIdx] ^ (1 << bitInByte)) & 0xff;
     onUpdateBytes(next);
   };
 
   const activeByte = variable.bytes[selectedByteIdx] ?? 0;
+  const offsetHexWidth = Math.max(4, (variable.bytes.length - 1).toString(16).length);
 
   return (
     <section
       id="matriz-bits"
-      className="px-5 py-4 bg-white dark:bg-[#0B0F17]"
+      className={`${compact ? 'px-4 py-3' : 'px-5 py-4'} bg-white dark:bg-[#0B0F17]`}
     >
       {/* Matrix Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
             {isArbitraryBytes
-              ? `Mapa de Bytes e Bits (${variable.bytes.length} bytes · ${totalBits} bits)`
+              ? `Setor de Dados (${formatBytesMetric(variable.bytes.length)} · ${variable.bytes.length.toLocaleString('pt-BR')} B · ${formatBitsMetric(totalBits)})`
               : `Matriz Interativa de Bits (${totalBits} bits)`}
           </h2>
           <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
@@ -307,35 +367,68 @@ export const BitMatrix: React.FC<BitMatrixProps> = ({
           <div className="border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50/70 dark:bg-[#101622] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
               <div className="text-xs font-medium text-slate-700 dark:text-slate-200 font-mono tabular-nums">
-                Editando Byte[{selectedByteIdx}] · Offset 0x
-                {selectedByteIdx.toString(16).toUpperCase().padStart(3, '0')} · Hex 0x
+                Byte[{selectedByteIdx.toLocaleString('pt-BR')}] · Offset 0x
+                {selectedByteIdx.toString(16).toUpperCase().padStart(offsetHexWidth, '0')} · Hex 0x
                 {activeByte.toString(16).toUpperCase().padStart(2, '0')} · Dec {activeByte}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    const next = [...variable.bytes, 0];
-                    onUpdateBytes(next);
-                    setSelectedByteIdx(next.length - 1);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  disabled={variable.bytes.length >= MAX_BUFFER_BYTES}
+                  onClick={() => handleAppendBytes(1)}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap"
                 >
                   <Plus className="w-3 h-3" aria-hidden="true" />
-                  <span>Adicionar Byte</span>
+                  <span>+1 B</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={variable.bytes.length >= MAX_BUFFER_BYTES}
+                  onClick={() => handleAppendBytes(64)}
+                  className="px-2 py-1 text-[11px] font-mono font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap"
+                >
+                  +64 B
+                </button>
+                <button
+                  type="button"
+                  disabled={variable.bytes.length >= MAX_BUFFER_BYTES}
+                  onClick={() => handleAppendBytes(1024)}
+                  className="px-2 py-1 text-[11px] font-mono font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap"
+                >
+                  +1 KiB
+                </button>
+                <button
+                  type="button"
+                  disabled={variable.bytes.length >= MAX_BUFFER_BYTES}
+                  onClick={() => handleAppendBytes(65536)}
+                  className="px-2 py-1 text-[11px] font-mono font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap"
+                >
+                  +64 KiB
+                </button>
+                <button
+                  type="button"
+                  disabled={variable.bytes.length >= MAX_BUFFER_BYTES}
+                  onClick={() => handleAppendBytes(1024 * 1024)}
+                  className="px-2 py-1 text-[11px] font-mono font-medium rounded border border-blue-500/50 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40 disabled:opacity-45 whitespace-nowrap"
+                >
+                  +1 MiB (8,39 Mbits)
                 </button>
                 {variable.bytes.length > 1 && (
                   <button
                     type="button"
                     onClick={() => {
-                      const next = variable.bytes.filter((_, i) => i !== selectedByteIdx);
+                      const next = new Uint8Array(variable.bytes.length - 1);
+                      next.set(variable.bytes.subarray(0, selectedByteIdx), 0);
+                      next.set(variable.bytes.subarray(selectedByteIdx + 1), selectedByteIdx);
                       onUpdateBytes(next);
-                      setSelectedByteIdx(Math.max(0, selectedByteIdx - 1));
+                      const nextIdx = Math.max(0, selectedByteIdx - 1);
+                      setSelectedByteIdx(nextIdx);
+                      setSectorIndex(Math.floor(nextIdx / SECTOR_BYTES));
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 whitespace-nowrap"
                   >
                     <Trash2 className="w-3 h-3" aria-hidden="true" />
-                    <span>Remover Byte</span>
+                    <span>Remover</span>
                   </button>
                 )}
               </div>
@@ -351,7 +444,7 @@ export const BitMatrix: React.FC<BitMatrixProps> = ({
                     type="button"
                     onClick={() => toggleByteBit(selectedByteIdx, bitInByte)}
                     aria-label={`Byte ${selectedByteIdx}, bit ${bitInByte}, valor ${val}`}
-                    className={`h-11 rounded flex flex-col items-center justify-center border transition-colors ${
+                    className={`h-10 rounded flex flex-col items-center justify-center border transition-colors ${
                       isActive
                         ? 'bg-blue-600 border-blue-500 text-white'
                         : 'bg-white dark:bg-[#161F30] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
@@ -373,21 +466,107 @@ export const BitMatrix: React.FC<BitMatrixProps> = ({
             </div>
           </div>
 
-          {/* Synchronized Hex + Binary + ASCII Byte Grid */}
+          {/* Sector Pagination & Jump Bar (1 KiB per sector up to 32 MiB) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#101622] text-xs font-mono tabular-nums">
+            <span className="text-slate-600 dark:text-slate-300">
+              Setor {(safeSectorIndex + 1).toLocaleString('pt-BR')}/
+              {totalSectors.toLocaleString('pt-BR')} · 0x
+              {sectorStart.toString(16).toUpperCase().padStart(offsetHexWidth, '0')}–0x
+              {Math.max(0, sectorEnd - 1)
+                .toString(16)
+                .toUpperCase()
+                .padStart(offsetHexWidth, '0')}{' '}
+              ({formatBytesMetric(sectorBytes.length)} · {formatBitsMetric(sectorBytes.length * 8)})
+            </span>
+            {totalSectors > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <form onSubmit={handleJumpOffset} className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={jumpInput}
+                    onChange={(e) => setJumpInput(e.target.value)}
+                    placeholder="0x100000"
+                    aria-label="Ir para offset hexadecimal ou decimal"
+                    className="w-24 px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-800 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    Ir
+                  </button>
+                </form>
+                <button
+                  type="button"
+                  disabled={safeSectorIndex === 0}
+                  onClick={() => {
+                    setSectorIndex(0);
+                    setSelectedByteIdx(0);
+                  }}
+                  className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 disabled:opacity-40 whitespace-nowrap"
+                >
+                  Início
+                </button>
+                <button
+                  type="button"
+                  disabled={safeSectorIndex === 0}
+                  onClick={() => {
+                    const prev = Math.max(0, safeSectorIndex - 1);
+                    setSectorIndex(prev);
+                    setSelectedByteIdx(prev * SECTOR_BYTES);
+                  }}
+                  className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 disabled:opacity-40 whitespace-nowrap"
+                >
+                  Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={safeSectorIndex >= totalSectors - 1}
+                  onClick={() => {
+                    const next = Math.min(totalSectors - 1, safeSectorIndex + 1);
+                    setSectorIndex(next);
+                    setSelectedByteIdx(next * SECTOR_BYTES);
+                  }}
+                  className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 disabled:opacity-40 whitespace-nowrap"
+                >
+                  Próximo
+                </button>
+                <button
+                  type="button"
+                  disabled={safeSectorIndex >= totalSectors - 1}
+                  onClick={() => {
+                    const last = totalSectors - 1;
+                    setSectorIndex(last);
+                    setSelectedByteIdx(last * SECTOR_BYTES);
+                  }}
+                  className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161F30] text-slate-700 dark:text-slate-200 disabled:opacity-40 whitespace-nowrap"
+                >
+                  Fim
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Synchronized Hex + ASCII Byte Grid (Active 1 KiB Sector, 16 bytes/row) */}
           <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden">
-            <div className="max-h-[210px] overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/70">
+            <div className={`${compact ? 'max-h-[200px]' : 'max-h-[260px]'} overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/70`}>
               {Array.from(
-                { length: Math.ceil(variable.bytes.length / 8) },
+                { length: Math.ceil(sectorBytes.length / BYTES_PER_ROW) },
                 (_, rowIdx) => {
-                  const offset = rowIdx * 8;
-                  const rowBytes = variable.bytes.slice(offset, offset + 8);
+                  const offset = sectorStart + rowIdx * BYTES_PER_ROW;
+                  const rowBytes = Array.from(
+                    sectorBytes.subarray(
+                      rowIdx * BYTES_PER_ROW,
+                      rowIdx * BYTES_PER_ROW + BYTES_PER_ROW
+                    )
+                  );
                   return (
                     <div
                       key={offset}
-                      className="flex flex-wrap items-center gap-3 px-3 py-1.5 text-xs font-mono tabular-nums bg-white dark:bg-[#0D121C]"
+                      className="flex flex-wrap items-center gap-2.5 px-3 py-1.5 text-xs font-mono tabular-nums bg-white dark:bg-[#0D121C]"
                     >
-                      <span className="w-14 text-slate-400 dark:text-slate-500 shrink-0">
-                        0x{offset.toString(16).toUpperCase().padStart(4, '0')}
+                      <span className="w-16 text-slate-400 dark:text-slate-500 shrink-0">
+                        0x{offset.toString(16).toUpperCase().padStart(offsetHexWidth, '0')}
                       </span>
                       <div className="flex flex-wrap items-center gap-1 flex-1 min-w-[220px]">
                         {rowBytes.map((b, col) => {
@@ -398,7 +577,7 @@ export const BitMatrix: React.FC<BitMatrixProps> = ({
                               key={idx}
                               type="button"
                               onClick={() => setSelectedByteIdx(idx)}
-                              className={`px-1.5 py-0.5 rounded text-[11px] transition-colors ${
+                              className={`px-1 py-0.5 rounded text-[11px] transition-colors ${
                                 selected
                                   ? 'bg-blue-600 text-white font-semibold'
                                   : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'

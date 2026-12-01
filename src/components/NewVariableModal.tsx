@@ -47,7 +47,7 @@ export const NewVariableModal: React.FC<NewVariableModalProps> = ({
     setError(null);
 
     const trimmedName = name.trim() || `Variável ${Math.floor(Math.random() * 900 + 100)}`;
-    let bytes: number[] | undefined;
+    let bytes: Uint8Array | undefined;
 
     if (inputMode === 'hex') {
       const res = parseHexInput(initialValue, bitWidth, endianness);

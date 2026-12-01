@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Globe, RotateCcw, Search, Send, X } from 'lucide-react';
+import { ExternalLink, Globe, RefreshCw, RotateCcw, Search, Send, X } from 'lucide-react';
 import { BinaryVariable, DecodedData } from '../types/binary';
 
 interface GroundingSource {
@@ -11,6 +11,7 @@ interface ChatMessage {
   id: string;
   role: 'user' | 'model';
   text: string;
+  notice?: string;
   sources?: GroundingSource[];
   queries?: string[];
 }
@@ -44,6 +45,7 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
   const [activeTab, setActiveTab] = useState<'chat' | 'search'>('chat');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [lastChatPrompt, setLastChatPrompt] = useState<string | null>(null);
   const [useWebSearch, setUseWebSearch] = useState(true);
   const [isStreaming, setIsStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,9 +56,23 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchResult, setSearchResult] = useState<SearchResult | null>(null);
   const [searchConnected, setSearchConnected] = useState<boolean | null>(null);
+  const [webOnline, setWebOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const handleOnline = () => setWebOnline(true);
+    const handleOffline = () => setWebOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -67,13 +83,24 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const checkStatus = async () => {
+    try {
+      const [healthRes, searchRes] = await Promise.all([
+        fetch('/api/health'),
+        fetch('/api/search-status'),
+      ]);
+      const healthOk = healthRes.ok;
+      const searchData = (await searchRes.json()) as { connected?: boolean };
+      setSearchConnected(Boolean(healthOk && searchData.connected && webOnline));
+    } catch {
+      setSearchConnected(false);
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
-    fetch('/api/search-status')
-      .then((r) => r.json())
-      .then((d: { connected?: boolean }) => setSearchConnected(Boolean(d.connected)))
-      .catch(() => setSearchConnected(false));
-  }, [open]);
+    void checkStatus();
+  }, [open, webOnline]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -108,18 +135,40 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
     parity: decoded.stats.parity,
   });
 
-  const sendMessage = async (rawText: string) => {
+  const fetchWithReconnect = async (
+    url: string,
+    init: RequestInit,
+    retries = 1
+  ): Promise<Response> => {
+    if (!navigator.onLine) {
+      throw new Error('Sem conexão com a internet no navegador.');
+    }
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      if ((err as Error).name === 'AbortError' || retries <= 0) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+      return fetchWithReconnect(url, init, retries - 1);
+    }
+  };
+
+  const sendMessage = async (rawText: string, overrideHistory?: ChatMessage[]) => {
     const trimmed = rawText.trim();
     if (!trimmed || isStreaming) return;
 
     setError(null);
+    setLastChatPrompt(trimmed);
+
+    const baseMessages = overrideHistory ?? messages;
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
       text: trimmed,
     };
     const modelMsgId = `m-${Date.now() + 1}`;
-    const nextHistory = [...messages, userMsg];
+    const nextHistory = [...baseMessages, userMsg];
 
     setMessages([...nextHistory, { id: modelMsgId, role: 'model', text: '' }]);
     setInput('');
@@ -129,7 +178,7 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
     abortRef.current = controller;
 
     try {
-      const response = await fetch('/api/chat', {
+      const response = await fetchWithReconnect('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
@@ -179,6 +228,12 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
                 m.id === modelMsgId ? { ...m, text: m.text + parsed.text } : m
               )
             );
+          } else if (parsed.type === 'notice' && parsed.text) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === modelMsgId ? { ...m, notice: parsed.text } : m
+              )
+            );
           } else if (parsed.type === 'sources') {
             setMessages((prev) =>
               prev.map((m) =>
@@ -196,10 +251,14 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
           }
         }
       }
+      setSearchConnected(true);
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
+      const raw = err instanceof Error ? err.message : '';
       const msg =
-        err instanceof Error ? err.message : 'Não foi possível obter resposta do assistente.';
+        raw === 'Failed to fetch'
+          ? 'Falha temporária de conexão com o servidor. Clique em Tentar novamente.'
+          : raw || 'Não foi possível obter resposta do assistente.';
       setError(msg);
       setMessages((prev) =>
         prev.filter((m) => !(m.id === modelMsgId && m.text.length === 0))
@@ -208,6 +267,15 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
       setIsStreaming(false);
       abortRef.current = null;
     }
+  };
+
+  const handleRetryChat = () => {
+    if (!lastChatPrompt || isStreaming) return;
+    const withoutTrailingFailedUser =
+      messages.length > 0 && messages[messages.length - 1].role === 'user'
+        ? messages.slice(0, -1)
+        : messages;
+    void sendMessage(lastChatPrompt, withoutTrailingFailedUser);
   };
 
   const runGoogleSearch = async (queryText: string) => {
@@ -219,7 +287,7 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
     setSearchQuery(q);
 
     try {
-      const response = await fetch('/api/google-search', {
+      const response = await fetchWithReconnect('/api/google-search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -227,7 +295,7 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
           context: buildContextPayload(),
         }),
       });
-      const data = (await response.json()) as {
+      const data = (await response.json().catch(() => ({}))) as {
         answer?: string;
         sources?: GroundingSource[];
         queries?: string[];
@@ -242,9 +310,13 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
         sources: data.sources ?? [],
         queries: data.queries ?? [],
       });
+      setSearchConnected(true);
     } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
       setSearchError(
-        err instanceof Error ? err.message : 'Falha ao consultar Google Search.'
+        raw === 'Failed to fetch'
+          ? 'Falha temporária de conexão com o servidor. Clique em Tentar novamente.'
+          : raw || 'Falha ao consultar Google Search.'
       );
     } finally {
       setSearchLoading(false);
@@ -266,6 +338,7 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
     setIsStreaming(false);
     setMessages([]);
     setError(null);
+    setLastChatPrompt(null);
   };
 
   return (
@@ -359,11 +432,17 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
             <span>{useWebSearch ? 'googleSearch Ativo' : 'Modo Local'}</span>
           </button>
         ) : (
-          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            {searchConnected === false
-              ? 'googleSearch indisponível'
-              : 'googleSearch conectado'}
-          </span>
+          <button
+            type="button"
+            onClick={() => void checkStatus()}
+            className="text-[11px] font-mono text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 whitespace-nowrap"
+          >
+            {!webOnline
+              ? 'Conexão Web offline'
+              : searchConnected === false
+                ? 'Reconectar googleSearch'
+                : 'googleSearch conectado'}
+          </button>
         )}
       </div>
 
@@ -398,8 +477,15 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
                     className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                   >
                     <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 mb-1">
-                      {isUser ? 'Você' : 'BitScope · googleSearch'}
+                      {isUser ? 'Você' : 'BitScope Assistente'}
                     </span>
+
+                    {!isUser && msg.notice && (
+                      <div className="mb-1.5 max-w-[94%] px-2.5 py-1.5 rounded border border-amber-300/80 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-200">
+                        {msg.notice}
+                      </div>
+                    )}
+
                     <div
                       className={`max-w-[94%] rounded-md px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${
                         isUser
@@ -440,9 +526,19 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
             {error && (
               <div
                 role="alert"
-                className="p-3 rounded-md border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300"
+                className="p-3 rounded-md border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300 space-y-2"
               >
-                {error}
+                <p>{error}</p>
+                {lastChatPrompt && (
+                  <button
+                    type="button"
+                    onClick={handleRetryChat}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border border-rose-300 dark:border-rose-700 bg-white dark:bg-[#141B29] text-rose-700 dark:text-rose-200 hover:bg-rose-100/70 dark:hover:bg-rose-900/40"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <span>Tentar novamente</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -538,9 +634,33 @@ export const ChatbotDrawer: React.FC<ChatbotDrawerProps> = ({
             {searchError && (
               <div
                 role="alert"
-                className="p-3 rounded-md border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300"
+                className="p-3 rounded-md border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300 space-y-2.5"
               >
-                {searchError}
+                <p>{searchError}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {searchQuery.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => void runGoogleSearch(searchQuery)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border border-rose-300 dark:border-rose-700 bg-white dark:bg-[#141B29] text-rose-700 dark:text-rose-200 hover:bg-rose-100/70 dark:hover:bg-rose-900/40"
+                    >
+                      <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                      <span>Tentar novamente</span>
+                    </button>
+                  )}
+                  {searchQuery.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('chat');
+                        void sendMessage(searchQuery);
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded bg-blue-600 hover:bg-blue-700 text-white"
+                    >
+                      Perguntar no Chat IA
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

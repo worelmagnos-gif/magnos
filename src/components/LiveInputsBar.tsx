@@ -11,7 +11,8 @@ import {
 interface LiveInputsBarProps {
   variable: BinaryVariable;
   decoded: DecodedData;
-  onUpdateBytes: (nextBytes: number[]) => void;
+  onUpdateBytes: (nextBytes: Uint8Array) => void;
+  compact?: boolean;
 }
 
 type FieldName = 'bin' | 'hex' | 'dec' | 'text' | 'float';
@@ -20,7 +21,9 @@ export const LiveInputsBar: React.FC<LiveInputsBarProps> = ({
   variable,
   decoded,
   onUpdateBytes,
+  compact = false,
 }) => {
+  const isLargeBuffer = variable.bitWidth === 'bytes' && variable.bytes.length > 256;
   const [focusedField, setFocusedField] = useState<FieldName | null>(null);
   const [drafts, setDrafts] = useState<Record<FieldName, string>>({
     bin: decoded.binaryRaw,
@@ -89,12 +92,12 @@ export const LiveInputsBar: React.FC<LiveInputsBarProps> = ({
   return (
     <section
       aria-label="Entradas sincronizadas em tempo real"
-      className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/90 bg-slate-50/50 dark:bg-[#0D121C]"
+      className={`${compact ? 'px-4 py-2' : 'px-5 py-3'} border-b border-slate-200 dark:border-slate-800/90 bg-slate-50/50 dark:bg-[#0D121C]`}
     >
       <div
         className={`grid grid-cols-1 sm:grid-cols-2 ${
           showFloatField ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
-        } gap-2.5`}
+        } gap-2`}
       >
         {/* Binary Input */}
         <div>
@@ -107,15 +110,16 @@ export const LiveInputsBar: React.FC<LiveInputsBarProps> = ({
           <input
             id="input-bin"
             type="text"
+            readOnly={isLargeBuffer}
             value={drafts.bin}
             onFocus={() => setFocusedField('bin')}
             onBlur={() => {
               setFocusedField(null);
               setError(null);
             }}
-            onChange={(e) => handleChange('bin', e.target.value)}
+            onChange={(e) => !isLargeBuffer && handleChange('bin', e.target.value)}
             spellCheck={false}
-            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-900 dark:text-slate-100 read-only:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           />
         </div>
 
@@ -130,15 +134,16 @@ export const LiveInputsBar: React.FC<LiveInputsBarProps> = ({
           <input
             id="input-hex"
             type="text"
+            readOnly={isLargeBuffer}
             value={drafts.hex}
             onFocus={() => setFocusedField('hex')}
             onBlur={() => {
               setFocusedField(null);
               setError(null);
             }}
-            onChange={(e) => handleChange('hex', e.target.value)}
+            onChange={(e) => !isLargeBuffer && handleChange('hex', e.target.value)}
             spellCheck={false}
-            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-900 dark:text-slate-100 read-only:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           />
         </div>
 
@@ -153,15 +158,16 @@ export const LiveInputsBar: React.FC<LiveInputsBarProps> = ({
           <input
             id="input-dec"
             type="text"
+            readOnly={isLargeBuffer}
             value={drafts.dec}
             onFocus={() => setFocusedField('dec')}
             onBlur={() => {
               setFocusedField(null);
               setError(null);
             }}
-            onChange={(e) => handleChange('dec', e.target.value)}
+            onChange={(e) => !isLargeBuffer && handleChange('dec', e.target.value)}
             spellCheck={false}
-            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-900 dark:text-slate-100 read-only:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           />
         </div>
 
@@ -201,18 +207,25 @@ export const LiveInputsBar: React.FC<LiveInputsBarProps> = ({
           <input
             id="input-utf8"
             type="text"
+            readOnly={isLargeBuffer}
             value={drafts.text}
             onFocus={() => setFocusedField('text')}
             onBlur={() => {
               setFocusedField(null);
               setError(null);
             }}
-            onChange={(e) => handleChange('text', e.target.value)}
+            onChange={(e) => !isLargeBuffer && handleChange('text', e.target.value)}
             spellCheck={false}
-            className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-900 dark:text-slate-100 read-only:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           />
         </div>
       </div>
+
+      {isLargeBuffer && (
+        <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+          Buffer estendido (exibindo prévia dos primeiros 256 bytes). Edite bytes ou bits diretamente no setor abaixo.
+        </p>
+      )}
 
       {error && (
         <p role="alert" className="mt-2 text-xs text-rose-600 dark:text-rose-400">

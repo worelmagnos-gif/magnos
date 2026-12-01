@@ -2,7 +2,11 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Pause, Play, Search, Trash2, Upload } from 'lucide-react';
 import { BinaryVariable } from '../types/binary';
 import { PATTERN_LABELS } from '../data/presets';
-import { bytesToBigInt } from '../utils/binaryCodec';
+import {
+  bytesToBigInt,
+  formatBytesMetric,
+  MAX_BUFFER_BYTES,
+} from '../utils/binaryCodec';
 
 interface WatchlistSidebarProps {
   variables: BinaryVariable[];
@@ -10,7 +14,8 @@ interface WatchlistSidebarProps {
   onSelect: (id: string) => void;
   onToggleStream: (id: string) => void;
   onDelete: (id: string) => void;
-  onImportFile: (name: string, bytes: number[]) => void;
+  onImportFile: (name: string, bytes: Uint8Array) => void;
+  compact?: boolean;
 }
 
 export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
@@ -20,6 +25,7 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
   onToggleStream,
   onDelete,
   onImportFile,
+  compact = false,
 }) => {
   const [query, setQuery] = useState('');
   const [fileError, setFileError] = useState<string | null>(null);
@@ -41,10 +47,10 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const slice = file.slice(0, 2048); // Cap at 2 KB for fluid real-time single-screen bit view
+      const slice = file.slice(0, MAX_BUFFER_BYTES); // Up to 32 MiB (~268.44 Mbits)
       const buf = await slice.arrayBuffer();
-      const bytes = Array.from(new Uint8Array(buf));
-      onImportFile(file.name, bytes.length > 0 ? bytes : [0]);
+      const bytes = new Uint8Array(buf);
+      onImportFile(file.name, bytes.length > 0 ? bytes : new Uint8Array([0]));
     } catch {
       setFileError('Não foi possível ler o arquivo selecionado.');
     } finally {
@@ -53,7 +59,11 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
   };
 
   return (
-    <aside className="flex flex-col border-b xl:border-b-0 xl:border-r border-slate-200 dark:border-slate-800/90 bg-slate-50/70 dark:bg-[#0E131D] xl:w-[276px] shrink-0">
+    <aside
+      className={`flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800/90 bg-slate-50/70 dark:bg-[#0E131D] shrink-0 lg:min-h-0 ${
+        compact ? 'lg:w-[228px] xl:w-[244px]' : 'lg:w-[244px] xl:w-[268px] 2xl:w-[288px]'
+      }`}
+    >
       <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/90">
         <div className="flex items-center justify-between gap-2 mb-2.5">
           <h2 className="text-xs font-semibold tracking-wide text-slate-700 dark:text-slate-200">
@@ -79,7 +89,7 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800/70 max-h-[260px] xl:max-h-none">
+      <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800/70 max-h-[240px] lg:max-h-none">
         {filtered.length === 0 ? (
           <div className="p-4 text-xs text-slate-500 dark:text-slate-400 text-center">
             Nenhuma variável encontrada para "{query}".
@@ -87,7 +97,7 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
         ) : (
           filtered.map((item) => {
             const isActive = item.id === activeId;
-            const previewBytes = item.bytes.slice(0, 4);
+            const previewBytes = Array.from(item.bytes.subarray(0, 4));
             const hexPreview = previewBytes
               .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
               .join('');
@@ -99,7 +109,7 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
             const uintPreview =
               item.bytes.length <= 8
                 ? bytesToBigInt(item.bytes, item.endianness).toString(10)
-                : `${item.bytes.length} B`;
+                : formatBytesMetric(item.bytes.length);
 
             return (
               <div
@@ -114,7 +124,7 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
                   }
                 }}
                 aria-current={isActive ? 'true' : undefined}
-                className={`group px-4 py-2.5 cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
+                className={`group ${compact ? 'px-3 py-2' : 'px-4 py-2.5'} cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
                   isActive
                     ? 'bg-blue-50/90 dark:bg-blue-950/35'
                     : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/35'
@@ -134,7 +144,7 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
                     <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       <span>
                         {item.bitWidth === 'bytes'
-                          ? `${item.bytes.length} B`
+                          ? formatBytesMetric(item.bytes.length)
                           : `${item.bitWidth}b`}
                       </span>
                       <span aria-hidden="true">·</span>

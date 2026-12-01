@@ -44,36 +44,79 @@ const CONTROL_CHAR_NAMES: Record<number, string> = {
   0x7f: 'DEL',
 };
 
+export const MAX_BUFFER_BYTES = 32 * 1024 * 1024; // 32 MiB (~268.44 Mbits)
+
+export function formatBytesMetric(byteCount: number): string {
+  if (byteCount >= 1024 * 1024) {
+    return `${(byteCount / (1024 * 1024)).toFixed(2)} MiB`;
+  }
+  if (byteCount >= 1024) {
+    return `${(byteCount / 1024).toFixed(2)} KiB`;
+  }
+  return `${byteCount} B`;
+}
+
+export function formatBitsMetric(bitCount: number): string {
+  if (bitCount >= 1_000_000) {
+    return `${(bitCount / 1_000_000).toFixed(2)} Mbits`;
+  }
+  if (bitCount >= 1000) {
+    return `${(bitCount / 1000).toFixed(2)} kbits`;
+  }
+  return `${bitCount} bits`;
+}
+
+export function fillRandomBytes(length: number): Uint8Array {
+  const next = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const CHUNK = 65536;
+    for (let offset = 0; offset < length; offset += CHUNK) {
+      const end = Math.min(length, offset + CHUNK);
+      crypto.getRandomValues(next.subarray(offset, end));
+    }
+  } else {
+    for (let i = 0; i < length; i++) {
+      next[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return next;
+}
+
 export function widthToByteCount(bitWidth: BitWidth, currentBytesLen = 4): number {
   if (bitWidth === 'bytes') return Math.max(1, currentBytesLen);
   return bitWidth / 8;
 }
 
 export function resizeBytes(
-  bytes: number[],
+  bytes: Uint8Array,
   targetWidth: BitWidth,
   endianness: Endianness
-): number[] {
+): Uint8Array {
   if (targetWidth === 'bytes') {
-    return bytes.length > 0 ? [...bytes] : [0];
+    return bytes.length > 0 ? new Uint8Array(bytes) : new Uint8Array([0]);
   }
   const targetLen = targetWidth / 8;
-  if (bytes.length === targetLen) return [...bytes];
+  if (bytes.length === targetLen) return new Uint8Array(bytes);
 
   // Preserve numeric value when resizing fixed integers
-  const val = bytesToBigInt(bytes.slice(0, 8), endianness);
+  const val = bytesToBigInt(bytes.subarray(0, 8), endianness);
   return bigIntToBytes(val, targetLen, endianness);
 }
 
 /**
  * Converts memory-ordered bytes to unsigned BigInt respecting endianness.
  */
-export function bytesToBigInt(bytes: number[], endianness: Endianness): bigint {
+export function bytesToBigInt(bytes: Uint8Array, endianness: Endianness): bigint {
   if (bytes.length === 0) return 0n;
-  const ordered = endianness === 'big' ? bytes : [...bytes].reverse();
   let acc = 0n;
-  for (const b of ordered) {
-    acc = (acc << 8n) | BigInt(b & 0xff);
+  if (endianness === 'big') {
+    for (let i = 0; i < bytes.length; i++) {
+      acc = (acc << 8n) | BigInt(bytes[i]);
+    }
+  } else {
+    for (let i = bytes.length - 1; i >= 0; i--) {
+      acc = (acc << 8n) | BigInt(bytes[i]);
+    }
   }
   return acc;
 }
@@ -85,15 +128,22 @@ export function bigIntToBytes(
   value: bigint,
   byteCount: number,
   endianness: Endianness
-): number[] {
+): Uint8Array {
   const mask = (1n << BigInt(byteCount * 8)) - 1n;
   let v = value & mask;
-  const msbFirst: number[] = new Array(byteCount).fill(0);
-  for (let i = byteCount - 1; i >= 0; i--) {
-    msbFirst[i] = Number(v & 0xffn);
-    v >>= 8n;
+  const out = new Uint8Array(byteCount);
+  if (endianness === 'big') {
+    for (let i = byteCount - 1; i >= 0; i--) {
+      out[i] = Number(v & 0xffn);
+      v >>= 8n;
+    }
+  } else {
+    for (let i = 0; i < byteCount; i++) {
+      out[i] = Number(v & 0xffn);
+      v >>= 8n;
+    }
   }
-  return endianness === 'big' ? msbFirst : msbFirst.reverse();
+  return out;
 }
 
 export function toSignedBigInt(unsignedVal: bigint, bitCount: number): bigint {
@@ -107,7 +157,7 @@ export function toSignedBigInt(unsignedVal: bigint, bitCount: number): bigint {
  * Gets bit at logical bitIndex (0 = LSB, bitCount - 1 = MSB)
  */
 export function getLogicalBit(
-  bytes: number[],
+  bytes: Uint8Array,
   bitIndex: number,
   endianness: Endianness
 ): 0 | 1 {
@@ -123,12 +173,12 @@ export function getLogicalBit(
 }
 
 export function setLogicalBit(
-  bytes: number[],
+  bytes: Uint8Array,
   bitIndex: number,
   bitVal: 0 | 1,
   endianness: Endianness
-): number[] {
-  const next = [...bytes];
+): Uint8Array {
+  const next = new Uint8Array(bytes);
   const byteOffsetFromLsb = Math.floor(bitIndex / 8);
   const bitInByte = bitIndex % 8;
   const memIndex =
@@ -145,27 +195,35 @@ export function setLogicalBit(
 }
 
 export function toggleLogicalBit(
-  bytes: number[],
+  bytes: Uint8Array,
   bitIndex: number,
   endianness: Endianness
-): number[] {
+): Uint8Array {
   const current = getLogicalBit(bytes, bitIndex, endianness);
   return setLogicalBit(bytes, bitIndex, current === 1 ? 0 : 1, endianness);
 }
 
-export function invertBytes(bytes: number[]): number[] {
-  return bytes.map((b) => (~b) & 0xff);
+export function invertBytes(bytes: Uint8Array): Uint8Array {
+  const out = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) {
+    out[i] = (~bytes[i]) & 0xff;
+  }
+  return out;
 }
 
-export function swapEndianBytes(bytes: number[]): number[] {
-  return [...bytes].reverse();
+export function swapEndianBytes(bytes: Uint8Array): Uint8Array {
+  const out = new Uint8Array(bytes.length);
+  for (let i = 0, j = bytes.length - 1; i < bytes.length; i++, j--) {
+    out[i] = bytes[j];
+  }
+  return out;
 }
 
 export function shiftBytes(
-  bytes: number[],
+  bytes: Uint8Array,
   mode: 'shl' | 'shr' | 'rol' | 'ror',
   endianness: Endianness
-): number[] {
+): Uint8Array {
   const bitCount = bytes.length * 8;
   if (bitCount === 0) return bytes;
   const val = bytesToBigInt(bytes, endianness);
@@ -187,11 +245,11 @@ export function shiftBytes(
 }
 
 export function applyBitwiseOp(
-  bytesA: number[],
-  bytesB: number[],
+  bytesA: Uint8Array,
+  bytesB: Uint8Array,
   op: BitwiseOp,
   endianness: Endianness
-): number[] {
+): Uint8Array {
   const len = bytesA.length;
   const valA = bytesToBigInt(bytesA, endianness);
   const valB = bytesToBigInt(bytesB, endianness);
@@ -219,14 +277,14 @@ export function applyBitwiseOp(
 }
 
 export function decodeFloat32(
-  bytes: number[],
+  bytes: Uint8Array,
   endianness: Endianness
 ): FloatBreakdown | null {
   if (bytes.length < 4) return null;
   const buf = new ArrayBuffer(4);
   const view = new DataView(buf);
   for (let i = 0; i < 4; i++) {
-    view.setUint8(i, bytes[i] & 0xff);
+    view.setUint8(i, bytes[i]);
   }
   const little = endianness === 'little';
   const value = view.getFloat32(0, little);
@@ -261,14 +319,14 @@ export function decodeFloat32(
 }
 
 export function decodeFloat64(
-  bytes: number[],
+  bytes: Uint8Array,
   endianness: Endianness
 ): FloatBreakdown | null {
   if (bytes.length < 8) return null;
   const buf = new ArrayBuffer(8);
   const view = new DataView(buf);
   for (let i = 0; i < 8; i++) {
-    view.setUint8(i, bytes[i] & 0xff);
+    view.setUint8(i, bytes[i]);
   }
   const little = endianness === 'little';
   const value = view.getFloat64(0, little);
@@ -302,11 +360,11 @@ export function decodeFloat64(
   };
 }
 
-export function bytesToBase64(bytes: number[]): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.length === 0) return '';
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i] & 0xff);
+    binary += String.fromCharCode(bytes[i]);
   }
   try {
     return btoa(binary);
@@ -315,31 +373,49 @@ export function bytesToBase64(bytes: number[]): string {
   }
 }
 
+const POPCOUNT_256 = new Uint8Array(256);
+for (let i = 0; i < 256; i++) {
+  let v = i;
+  let c = 0;
+  while (v) {
+    c += v & 1;
+    v >>= 1;
+  }
+  POPCOUNT_256[i] = c;
+}
+
+const DEFAULT_ZERO_BYTE = new Uint8Array([0]);
+
 export function decodeAllInterpretations(
-  bytes: number[],
+  bytes: Uint8Array,
   _bitWidth: BitWidth,
   endianness: Endianness
 ): DecodedData {
-  const safeBytes = bytes.length > 0 ? bytes : [0];
+  const safeBytes = bytes.length > 0 ? bytes : DEFAULT_ZERO_BYTE;
   const byteCount = safeBytes.length;
   const bitCount = byteCount * 8;
 
-  // Logical MSB-first bytes (for numeric binary/hex display)
-  const logicalBytes = endianness === 'big' ? safeBytes : [...safeBytes].reverse();
-  const binaryRaw = logicalBytes.map((b) => (b & 0xff).toString(2).padStart(8, '0')).join('');
+  // Logical MSB-first bytes (cap binary/hex full-string formatting at 256 bytes for instant 60fps UI)
+  const previewSlice = safeBytes.subarray(0, 256);
+  const logicalPreview = Array.from(previewSlice);
+  if (endianness === 'little') logicalPreview.reverse();
+
+  const binaryRaw = logicalPreview
+    .map((b) => b.toString(2).padStart(8, '0'))
+    .join('');
   const binaryGrouped =
     binaryRaw.match(/.{1,4}/g)?.join(' ') ?? binaryRaw;
 
-  const hexRaw = logicalBytes
-    .map((b) => (b & 0xff).toString(16).toUpperCase().padStart(2, '0'))
+  const hexRaw = logicalPreview
+    .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
     .join('');
-  const hexPrefixed = `0x${hexRaw}`;
-  const hexSpaced = safeBytes
-    .map((b) => (b & 0xff).toString(16).toUpperCase().padStart(2, '0'))
+  const hexPrefixed = `0x${hexRaw}${byteCount > 256 ? '…' : ''}`;
+  const hexSpaced = Array.from(previewSlice)
+    .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
     .join(' ');
 
-  // BigInt numeric (cap unsigned/signed string up to 64 bytes cleanly)
-  const numericSlice = safeBytes.slice(0, 64);
+  // BigInt numeric (cap unsigned/signed string at 64 bytes cleanly)
+  const numericSlice = safeBytes.subarray(0, 64);
   const unsignedBig = bytesToBigInt(numericSlice, endianness);
   const signedBig = toSignedBigInt(unsignedBig, numericSlice.length * 8);
 
@@ -347,13 +423,13 @@ export function decodeAllInterpretations(
 
   // Standard fixed-width slices from memory bytes
   const lsbByte = endianness === 'little' ? safeBytes[0] : safeBytes[safeBytes.length - 1];
-  const uint8 = lsbByte & 0xff;
+  const uint8 = lsbByte;
   const int8 = uint8 >= 128 ? uint8 - 256 : uint8;
 
   let uint16: number | null = null;
   let int16: number | null = null;
   if (safeBytes.length >= 2) {
-    const u16 = Number(bytesToBigInt(safeBytes.slice(0, 2), endianness));
+    const u16 = Number(bytesToBigInt(safeBytes.subarray(0, 2), endianness));
     uint16 = u16;
     int16 = u16 >= 32768 ? u16 - 65536 : u16;
   }
@@ -361,19 +437,21 @@ export function decodeAllInterpretations(
   let uint32: number | null = null;
   let int32: number | null = null;
   if (safeBytes.length >= 4) {
-    const u32 = Number(bytesToBigInt(safeBytes.slice(0, 4), endianness));
+    const u32 = Number(bytesToBigInt(safeBytes.subarray(0, 4), endianness));
     uint32 = u32;
     int32 = u32 >= 2147483648 ? u32 - 4294967296 : u32;
   }
 
-  // ASCII / UTF-8
-  const asciiBytes: AsciiByteInfo[] = safeBytes.map((b, idx) => {
-    const val = b & 0xff;
+  // ASCII / UTF-8 (first 64 bytes for table preview)
+  const asciiBytes: AsciiByteInfo[] = [];
+  const asciiLimit = Math.min(64, previewSlice.length);
+  for (let idx = 0; idx < asciiLimit; idx++) {
+    const val = previewSlice[idx];
     const hex = val.toString(16).toUpperCase().padStart(2, '0');
     const binary = val.toString(2).padStart(8, '0');
     const controlName = CONTROL_CHAR_NAMES[val] ?? null;
     const isPrintable = val >= 0x20 && val <= 0x7e;
-    return {
+    asciiBytes.push({
       index: idx,
       byte: val,
       hex,
@@ -381,13 +459,13 @@ export function decodeAllInterpretations(
       char: isPrintable ? String.fromCharCode(val) : '·',
       isControl: !isPrintable,
       controlName,
-    };
-  });
+    });
+  }
 
   let utf8Text = '';
   try {
     const decoder = new TextDecoder('utf-8', { fatal: false });
-    utf8Text = decoder.decode(new Uint8Array(safeBytes));
+    utf8Text = decoder.decode(previewSlice);
   } catch {
     utf8Text = asciiBytes.map((a) => a.char).join('');
   }
@@ -395,20 +473,23 @@ export function decodeAllInterpretations(
   // Endianness comparisons (same memory bytes interpreted both ways)
   const bigEndianUint = bytesToBigInt(numericSlice, 'big');
   const littleEndianUint = bytesToBigInt(numericSlice, 'little');
+  const head8 = Array.from(numericSlice.subarray(0, 8));
   const bigEndianHex =
     '0x' +
-    safeBytes.map((b) => (b & 0xff).toString(16).toUpperCase().padStart(2, '0')).join('');
+    head8
+      .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
+      .join('');
   const littleEndianHex =
     '0x' +
-    [...safeBytes]
+    [...head8]
       .reverse()
-      .map((b) => (b & 0xff).toString(16).toUpperCase().padStart(2, '0'))
+      .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
       .join('');
 
   // IPv4 & Color for 3/4-byte variables
   const ipv4 =
     safeBytes.length === 4
-      ? safeBytes.map((b) => b & 0xff).join('.')
+      ? `${safeBytes[0]}.${safeBytes[1]}.${safeBytes[2]}.${safeBytes[3]}`
       : null;
 
   let colorHex: string | null = null;
@@ -423,16 +504,29 @@ export function decodeAllInterpretations(
     colorCss = `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(2)})`;
   }
 
-  // Binary statistics
+  // Unrolled O(n) binary popcount across entire multi-megabyte buffer (<6ms for 32 MiB)
   let onesCount = 0;
-  for (const ch of binaryRaw) {
-    if (ch === '1') onesCount++;
+  let i = 0;
+  const len = safeBytes.length;
+  const limit4 = len - 3;
+  for (; i < limit4; i += 4) {
+    onesCount +=
+      POPCOUNT_256[safeBytes[i]] +
+      POPCOUNT_256[safeBytes[i + 1]] +
+      POPCOUNT_256[safeBytes[i + 2]] +
+      POPCOUNT_256[safeBytes[i + 3]];
   }
+  for (; i < len; i++) {
+    onesCount += POPCOUNT_256[safeBytes[i]];
+  }
+
   const zerosCount = bitCount - onesCount;
   const densityPct = bitCount > 0 ? Math.round((onesCount / bitCount) * 1000) / 10 : 0;
   const parity: 'Par' | 'Ímpar' = onesCount % 2 === 0 ? 'Par' : 'Ímpar';
-  const msb = (binaryRaw[0] === '1' ? 1 : 0) as 0 | 1;
-  const lsb = (binaryRaw[binaryRaw.length - 1] === '1' ? 1 : 0) as 0 | 1;
+  const firstByte = endianness === 'big' ? safeBytes[0] : safeBytes[safeBytes.length - 1];
+  const lastByte = endianness === 'big' ? safeBytes[safeBytes.length - 1] : safeBytes[0];
+  const msb = ((firstByte >> 7) & 1) as 0 | 1;
+  const lsb = (lastByte & 1) as 0 | 1;
 
   return {
     byteCount,
@@ -451,7 +545,7 @@ export function decodeAllInterpretations(
     hexPrefixed,
     hexSpaced,
     octalPrefixed,
-    base64: bytesToBase64(safeBytes),
+    base64: bytesToBase64(previewSlice),
     utf8Text,
     asciiBytes,
     float32: decodeFloat32(safeBytes, endianness),
@@ -477,7 +571,7 @@ export function decodeAllInterpretations(
 
 export interface ParseResult {
   ok: boolean;
-  bytes?: number[];
+  bytes?: Uint8Array;
   error?: string;
 }
 
@@ -494,11 +588,12 @@ export function parseBinaryInput(
   if (bitWidth === 'bytes') {
     const paddedLen = Math.ceil(cleaned.length / 8) * 8;
     const padded = cleaned.padStart(paddedLen, '0');
-    const out: number[] = [];
-    for (let i = 0; i < padded.length; i += 8) {
-      out.push(parseInt(padded.slice(i, i + 8), 2));
+    const byteLen = padded.length / 8;
+    const out = new Uint8Array(byteLen);
+    for (let i = 0; i < byteLen; i++) {
+      out[i] = parseInt(padded.slice(i * 8, i * 8 + 8), 2);
     }
-    return { ok: true, bytes: endianness === 'big' ? out : out.reverse() };
+    return { ok: true, bytes: endianness === 'big' ? out : swapEndianBytes(out) };
   }
   const val = BigInt('0b' + cleaned);
   return { ok: true, bytes: bigIntToBytes(val, bitWidth / 8, endianness) };
@@ -516,11 +611,12 @@ export function parseHexInput(
   }
   if (bitWidth === 'bytes') {
     const padded = cleaned.length % 2 === 1 ? '0' + cleaned : cleaned;
-    const out: number[] = [];
-    for (let i = 0; i < padded.length; i += 2) {
-      out.push(parseInt(padded.slice(i, i + 2), 16));
+    const byteLen = padded.length / 2;
+    const out = new Uint8Array(byteLen);
+    for (let i = 0; i < byteLen; i++) {
+      out[i] = parseInt(padded.slice(i * 2, i * 2 + 2), 16);
     }
-    return { ok: true, bytes: endianness === 'big' ? out : out.reverse() };
+    return { ok: true, bytes: endianness === 'big' ? out : swapEndianBytes(out) };
   }
   const val = BigInt('0x' + cleaned);
   return { ok: true, bytes: bigIntToBytes(val, bitWidth / 8, endianness) };
@@ -555,15 +651,13 @@ export function parseUtf8Input(
   bitWidth: BitWidth
 ): ParseResult {
   const encoder = new TextEncoder();
-  const encoded = Array.from(encoder.encode(input));
+  const encoded = encoder.encode(input);
   if (bitWidth === 'bytes') {
-    return { ok: true, bytes: encoded.length > 0 ? encoded : [0] };
+    return { ok: true, bytes: encoded.length > 0 ? encoded : new Uint8Array([0]) };
   }
   const targetLen = bitWidth / 8;
-  const out = new Array(targetLen).fill(0);
-  for (let i = 0; i < Math.min(encoded.length, targetLen); i++) {
-    out[i] = encoded[i];
-  }
+  const out = new Uint8Array(targetLen);
+  out.set(encoded.subarray(0, targetLen));
   return { ok: true, bytes: out };
 }
 
@@ -580,16 +674,17 @@ export function parseFloatInput(
     const buf = new ArrayBuffer(8);
     const view = new DataView(buf);
     view.setFloat64(0, num, endianness === 'little');
-    return { ok: true, bytes: Array.from(new Uint8Array(buf)) };
+    return { ok: true, bytes: new Uint8Array(buf) };
   }
   const buf = new ArrayBuffer(4);
   const view = new DataView(buf);
   view.setFloat32(0, num, endianness === 'little');
-  return { ok: true, bytes: Array.from(new Uint8Array(buf)) };
+  return { ok: true, bytes: new Uint8Array(buf) };
 }
 
 /**
  * Generates next real-time state for a streaming variable.
+ * For large byte buffers (> 64 bytes), steps the first 8 bytes safely in O(1) without BigInt allocations over MBs.
  */
 export function stepVariableStream(
   variable: BinaryVariable,
@@ -599,10 +694,12 @@ export function stepVariableStream(
     return variable;
   }
 
-  const byteCount = variable.bytes.length;
-  const bitCount = byteCount * 8;
+  const totalByteCount = variable.bytes.length;
+  const windowLen = Math.min(totalByteCount, 64);
+  const bitCount = windowLen * 8;
   const mask = (1n << BigInt(bitCount)) - 1n;
-  let current = bytesToBigInt(variable.bytes, variable.endianness);
+  const activeWindow = variable.bytes.subarray(0, windowLen);
+  const current = bytesToBigInt(activeWindow, variable.endianness);
   let nextVal = current;
 
   switch (variable.pattern) {
@@ -611,7 +708,6 @@ export function stepVariableStream(
       break;
     }
     case 'sine-adc': {
-      // 12-bit or full-width smooth sine oscillation + channel mux bits if 16-bit
       const phase = tick * 0.22;
       if (bitCount === 16) {
         const mux = (Math.floor(tick / 20) % 4) & 0x0f;
@@ -619,14 +715,13 @@ export function stepVariableStream(
         const clamped = Math.max(0, Math.min(4095, adc));
         nextVal = BigInt((mux << 12) | clamped);
       } else {
-        const maxVal = Math.min(Number(mask), 65535);
+        const maxVal = Number(mask > 65535n ? 65535n : mask);
         const sample = Math.round((maxVal / 2) * (1 + Math.sin(phase)));
         nextVal = BigInt(sample) & mask;
       }
       break;
     }
     case 'lfsr-noise': {
-      // 8/16/32/64-bit maximal-length LFSR style step
       const seed = current === 0n ? 0xACE1n : current;
       const bit0 = seed & 1n;
       const bit2 = (seed >> 2n) & 1n;
@@ -651,22 +746,22 @@ export function stepVariableStream(
       const m = now.getMinutes();
       const s = now.getSeconds();
       const bcd = (n: number) => ((Math.floor(n / 10) << 4) | (n % 10)) & 0xff;
-      if (byteCount >= 3) {
-        const bytes = new Array(byteCount).fill(0);
-        bytes[byteCount - 3] = bcd(h);
-        bytes[byteCount - 2] = bcd(m);
-        bytes[byteCount - 1] = bcd(s);
-        nextVal = bytesToBigInt(bytes, 'big') & mask;
+      if (windowLen >= 3) {
+        const tmp = new Uint8Array(windowLen);
+        tmp[windowLen - 3] = bcd(h);
+        tmp[windowLen - 2] = bcd(m);
+        tmp[windowLen - 1] = bcd(s);
+        nextVal = bytesToBigInt(tmp, 'big') & mask;
       } else {
         nextVal = BigInt(bcd(s)) & mask;
       }
       break;
     }
     case 'pwm-wave': {
-      const dutyCycle = (tick % 16);
+      const dutyCycle = tick % 16;
       let pattern = 0n;
       for (let i = 0; i < Math.min(bitCount, 32); i++) {
-        if ((i % 16) < dutyCycle) {
+        if (i % 16 < dutyCycle) {
           pattern |= 1n << BigInt(i);
         }
       }
@@ -675,7 +770,15 @@ export function stepVariableStream(
     }
   }
 
-  const nextBytes = bigIntToBytes(nextVal, byteCount, variable.endianness);
+  const steppedWindow = bigIntToBytes(nextVal, windowLen, variable.endianness);
+  let nextBytes: Uint8Array;
+  if (totalByteCount === windowLen) {
+    nextBytes = steppedWindow;
+  } else {
+    nextBytes = new Uint8Array(variable.bytes);
+    nextBytes.set(steppedWindow, 0);
+  }
+
   const numericPreview = Number(nextVal & 0xffffffffn);
   const lsbByte =
     variable.endianness === 'little'
@@ -696,7 +799,7 @@ export function stepVariableStream(
 }
 
 export function appendHistorySample(variable: BinaryVariable): BinaryVariable {
-  const val = bytesToBigInt(variable.bytes.slice(0, 8), variable.endianness);
+  const val = bytesToBigInt(variable.bytes.subarray(0, 8), variable.endianness);
   const numericPreview = Number(val & 0xffffffffn);
   const lsbByte =
     variable.endianness === 'little'

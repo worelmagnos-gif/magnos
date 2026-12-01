@@ -30,7 +30,7 @@ export interface BinaryVariable {
   name: string;
   category: string;
   bitWidth: BitWidth;
-  bytes: number[]; // length 1, 2, 4, 8, or variable for 'bytes'
+  bytes: Uint8Array; // length 1, 2, 4, 8, or up to 32 MiB for 'bytes'
   endianness: Endianness;
   pattern: StreamPattern;
   streaming: boolean;

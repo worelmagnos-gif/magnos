@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { BinaryVariable, DecodedData } from '../types/binary';
+import { formatBitsMetric, formatBytesMetric } from '../utils/binaryCodec';
 
 interface InterpretationsPanelProps {
   variable: BinaryVariable;
   decoded: DecodedData;
+  compact?: boolean;
 }
 
 interface DataRowProps {
@@ -63,6 +65,7 @@ const DataRow: React.FC<DataRowProps> = ({
 export const InterpretationsPanel: React.FC<InterpretationsPanelProps> = ({
   variable,
   decoded,
+  compact = false,
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -81,42 +84,46 @@ export const InterpretationsPanel: React.FC<InterpretationsPanelProps> = ({
   return (
     <aside
       id="decodificador"
-      className="flex flex-col border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0E131D] xl:w-[390px] 2xl:w-[420px] shrink-0"
+      className={`flex flex-col border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0E131D] shrink-0 lg:min-h-0 ${
+        compact
+          ? 'lg:w-[330px] xl:w-[350px]'
+          : 'lg:w-[340px] xl:w-[384px] 2xl:w-[424px]'
+      }`}
     >
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-2">
+      <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-2">
         <h2 className="text-xs font-semibold tracking-wide text-slate-800 dark:text-slate-100">
-          Todas as Interpretações em Tempo Real
+          Interpretações em Tempo Real
         </h2>
-        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-          {decoded.byteCount} B · {decoded.bitCount}b
+        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+          {formatBytesMetric(decoded.byteCount)} · {formatBitsMetric(decoded.bitCount)}
         </span>
       </div>
 
-      <div className="flex-1 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800/75">
+      <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800/75">
         {/* Binary Statistics Strip */}
-        <div className="px-4 py-3 bg-slate-50/70 dark:bg-[#111724]">
+        <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-[#111724]">
           <div className="grid grid-cols-4 gap-2 text-center font-mono tabular-nums">
             <div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400">Bits 1</div>
-              <div className="text-sm font-semibold text-blue-600 dark:text-blue-400">
-                {decoded.stats.onesCount}
+              <div className="text-xs sm:text-sm font-semibold text-blue-600 dark:text-blue-400 truncate">
+                {decoded.stats.onesCount.toLocaleString('pt-BR')}
               </div>
             </div>
             <div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400">Bits 0</div>
-              <div className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                {decoded.stats.zerosCount}
+              <div className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 truncate">
+                {decoded.stats.zerosCount.toLocaleString('pt-BR')}
               </div>
             </div>
             <div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400">Densidade</div>
-              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {decoded.stats.densityPct}%
               </div>
             </div>
             <div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400">Paridade</div>
-              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {decoded.stats.parity}
               </div>
             </div>
