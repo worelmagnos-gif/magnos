@@ -1,7 +1,12 @@
-import React, { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, Copy, FileDown } from 'lucide-react';
 import { BinaryVariable, DecodedData } from '../types/binary';
 import { formatBitsMetric, formatBytesMetric } from '../utils/binaryCodec';
+import {
+  buildNaturalLanguageTranslation,
+  exportTranslationGuidePdf,
+  exportVariableReportPdf,
+} from '../utils/pdfExport';
 
 interface InterpretationsPanelProps {
   variable: BinaryVariable;
@@ -69,6 +74,11 @@ export const InterpretationsPanel: React.FC<InterpretationsPanelProps> = ({
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const translation = useMemo(
+    () => buildNaturalLanguageTranslation(variable, decoded),
+    [variable, decoded]
+  );
+
   const handleCopy = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -100,6 +110,35 @@ export const InterpretationsPanel: React.FC<InterpretationsPanelProps> = ({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800/75">
+        {/* Live Natural Language Translation & PDF Export */}
+        <div className="px-4 py-2.5 bg-blue-50/40 dark:bg-blue-950/15">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+              Tradução em Linguagem Natural
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => exportVariableReportPdf(variable, decoded)}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <FileDown className="w-3 h-3" aria-hidden="true" />
+                <span>Relatório PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={exportTranslationGuidePdf}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141B29] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <span>Guia PDF</span>
+              </button>
+            </div>
+          </div>
+          <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+            {translation.paragraphs[1]?.body ?? translation.paragraphs[0]?.body}
+          </p>
+        </div>
+
         {/* Binary Statistics Strip */}
         <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-[#111724]">
           <div className="grid grid-cols-4 gap-2 text-center font-mono tabular-nums">

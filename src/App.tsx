@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquare, Moon, Pause, Play, Plus, Sun } from 'lucide-react';
+import { FileDown, MessageSquare, Moon, Pause, Play, Plus, Sun } from 'lucide-react';
 import { BitMatrix } from './components/BitMatrix';
 import { ChatbotDrawer } from './components/ChatbotDrawer';
 import { InterpretationsPanel } from './components/InterpretationsPanel';
@@ -7,6 +7,7 @@ import { LiveInputsBar } from './components/LiveInputsBar';
 import { LiveOscilloscope } from './components/LiveOscilloscope';
 import { NewVariableModal } from './components/NewVariableModal';
 import { WatchlistSidebar } from './components/WatchlistSidebar';
+import { exportVariableReportPdf } from './utils/pdfExport';
 import { INITIAL_VARIABLES, PATTERN_LABELS } from './data/presets';
 import { BinaryVariable, BitWidth, Endianness, StreamPattern } from './types/binary';
 import {
@@ -444,6 +445,17 @@ export default function App() {
               </button>
             ))}
           </div>
+
+          {/* Export Natural-Language PDF */}
+          <button
+            type="button"
+            onClick={() => exportVariableReportPdf(activeVariable, decoded)}
+            title="Exportar tradução da variável para linguagem natural em PDF"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141B29] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <FileDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            <span>Exportar PDF</span>
+          </button>
 
           {/* Chatbot Toggle */}
           <button
