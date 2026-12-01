@@ -1,0 +1,8 @@
+{
+  "name": "BitScope",
+  "description": "Painel em tempo real para visualizar, editar e decodificar qualquer variável binária em uma única tela.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
